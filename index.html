@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Sistema Escolar — Asistencia y Reportes</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f5f8fb; --card:#ffffff; --accent:#0f766e; --accent2:#10b981; --muted:#475569;
+  }
+  *{box-sizing:border-box}
+  body{font-family:Inter,Arial, sans-serif;margin:0;background:linear-gradient(180deg,var(--bg),#ecfdf5);color:var(--muted);padding:18px}
+  header{display:flex;justify-content:space-between;align-items:center;padding:14px;background:linear-gradient(90deg,var(--accent),var(--accent2));color:#fff;border-radius:10px}
+  h1{margin:0;font-size:18px}
+  .layout{display:grid;grid-template-columns:320px 1fr;gap:16px;margin-top:16px}
+  .card{background:var(--card);padding:12px;border-radius:10px;box-shadow:0 10px 30px rgba(2,6,23,0.06)}
+  label{display:block;font-size:13px;margin-top:8px}
+  input,select,textarea{width:100%;padding:8px;border-radius:8px;border:1px solid #e6eef6;margin-top:6px}
+  button{background:linear-gradient(90deg,var(--accent),var(--accent2));color:white;border:none;padding:8px 10px;border-radius:8px;cursor:pointer;margin-top:8px}
+  button.ghost{background:transparent;border:1px solid #e6eef6;color:var(--muted)}
+  .small{font-size:13px;color:#94a3b8}
+  nav{display:flex;gap:8px;flex-wrap:wrap}
+  .list{max-height:360px;overflow:auto;margin-top:8px}
+  table{width:100%;border-collapse:collapse}
+  th,td{padding:8px;border-bottom:1px solid #f1f5f9;font-size:13px;text-align:left}
+  .badge{display:inline-block;padding:4px 8px;border-radius:999px;background:#eefaf6;color:#065f46;font-weight:600;font-size:12px}
+  .log{font-size:13px;color:#64748b;max-height:300px;overflow:auto;padding:6px;background:#fbfffe;border-radius:8px;border:1px solid #eef6f2}
+  @media(max-width:900px){.layout{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Sistema Escolar — Asistencia & Reportes</h1>
+    <div class="small">Roles: Maestro • Administración • Dirección</div>
+  </div>
+  <div id="headerRight" style="text-align:right">
+    <div id="who" class="small">No autenticado</div>
+    <div style="margin-top:6px"><button class="ghost" onclick="showLogin()">Iniciar sesión / Registrarse</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- LEFT: Panel de navegación / acciones -->
+  <aside class="card" id="panelLeft">
+    <h3>Panel</h3>
+    <div id="panelContent">
+      <p class="small">Inicia sesión o regístrate para acceder a las funciones según tu rol.</p>
+      <button onclick="showLogin()">Entrar / Registrar</button>
+      <hr style="margin:10px 0;border:none;border-top:1px solid #f1f5f9">
+      <div class="small">Usuarios de prueba:</div>
+      <ul style="margin:8px 0;padding-left:16px">
+        <li>maestroCarlos / 1234 (rol: maestro)</li>
+        <li>admin1 / 1234 (rol: admin)</li>
+        <li>direccion1 / 1234 (rol: direccion)</li>
+      </ul>
+    </div>
+  </aside>
+
+  <!-- RIGHT: Área principal -->
+  <main class="card" id="mainArea">
+    <h3>Bienvenido</h3>
+    <div id="mainContent">
+      <p>Este sistema permite a los maestros registrar listas de alumnos, marcar asistencia por fecha, definir horarios por grupo, y genera automáticamente reportes académicos cuando un alumno falta 3 días consecutivos sin justificar. Los administradores reciben notificaciones y pueden enviar avisos; la Dirección visualiza todos los movimientos.</p>
+      <div class="small" style="margin-top:8px">Empieza iniciando sesión (botón arriba) o usa los usuarios de prueba.</div>
+    </div>
+  </main>
+</div>
+
+<!-- Modal (login/register, forms) -->
+<div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);align-items:center;justify-content:center">
+  <div style="background:white;padding:16px;border-radius:10px;width:92%;max-width:720px;max-height:90%;overflow:auto">
+    <div id="modalBody"></div>
+    <div style="text-align:right;margin-top:10px"><button class="ghost" onclick="closeModal()">Cerrar</button></div>
+  </div>
+</div>
+
+<script>
+/* --------------------------
+  Almacenamiento y estado
+   - usa localStorage (key: school_app_v1)
+   - estructura:
+     {
+       users: [{username,password,role}], // roles: maestro, admin, direccion
+       teachers: [{username, groups:[{name,hours}], students:[{id,name}]}]
+       attendance: [{studentId, teacher, date, present (bool), justified (bool)}]
+       notifications: [{id,toRole/toUser,from, message, date, read:false}]
+       logs: [{date,action,by}]
+     }
+---------------------------*/
+const STORAGE_KEY = 'school_app_v1';
+
+let state = {
+  users: [],
+  teachers: [],   // maestros con sus datos
+  attendance: [],
+  notifications: [],
+  logs: []
+};
+let currentUser = null;
+
+// --- util ---
+function save(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+function load(){ const s = localStorage.getItem(STORAGE_KEY); if(s) state = JSON.parse(s); else seed(); }
+function seed(){
+  state = {
+    users: [
+      {username:'maestroCarlos', password:'1234', role:'maestro'},
+      {username:'admin1', password:'1234', role:'admin'},
+      {username:'direccion1', password:'1234', role:'direccion'}
+    ],
+    teachers: [
+      { username:'maestroCarlos', groups:[ {name:'Grupo A', hours:'08:00-11:00'} ], students: [
+          {id:'s-'+Date.now(), name:'Ana Pérez'},
+          {id:'s-'+(Date.now()+1), name:'Juan López'},
+          {id:'s-'+(Date.now()+2), name:'María Ruiz'}
+        ]
+      }
+    ],
+    attendance: [
+      // ejemplo de días anteriores (vacío)
+    ],
+    notifications: [],
+    logs: []
+  };
+  save();
+}
+
+/* --------------------------
+  Interfaz modal (login/register and role-specific panels)
+---------------------------*/
+function showLogin(){
+  const html = `
+    <h3>Iniciar sesión / Registrar</h3>
+    <div style="display:flex;gap:8px">
+      <div style="flex:1">
+        <h4>Iniciar sesión</h4>
+        <label>Usuario</label><input id="loginUser" />
+        <label>Contraseña</label><input id="loginPass" type="password" />
+        <div style="margin-top:8px"><button onclick="doLogin()">Entrar</button></div>
+      </div>
+      <div style="width:1px;background:#f1f5f9"></div>
+      <div style="flex:1">
+        <h4>Registrar usuario</h4>
+        <label>Usuario</label><input id="regUser" />
+        <label>Contraseña</label><input id="regPass" type="password" />
+        <label>Rol</label>
+        <select id="regRole"><option value="maestro">Maestro</option><option value="admin">Administración</option><option value="direccion">Dirección</option></select>
+        <div style="margin-top:8px"><button onclick="doRegister()">Registrar</button></div>
+      </div>
+    </div>
+  `;
+  showModal(html);
+}
+
+function showModal(html){ document.getElementById('modalBody').innerHTML = html; document.getElementById('modal').style.display = 'flex'; }
+function closeModal(){ document.getElementById('modal').style.display = 'none'; }
+
+/* --------------------------
+  Autenticación
+---------------------------*/
+function doLogin(){
+  const u = document.getElementById('loginUser').value.trim();
+  const p = document.getElementById('loginPass').value;
+  if(!u || !p) return alert('Completa usuario y contraseña');
+  const user = state.users.find(x => x.username === u && x.password === p);
+  if(!user) return alert('Credenciales inválidas');
+  currentUser = user;
+  logAction(`Inicio de sesión`, user.username);
+  renderAfterLogin();
+  closeModal();
+}
+
+function doRegister(){
+  const u = document.getElementById('regUser').value.trim();
+  const p = document.getElementById('regPass').value;
+  const role = document.getElementById('regRole').value;
+  if(!u || !p) return alert('Completa todos los campos');
+  if(state.users.some(x => x.username === u)) return alert('Usuario ya registrado');
+  state.users.push({username:u,password:p,role});
+  // si es maestro, crear estructura maestros vacía
+  if(role === 'maestro') {
+    state.teachers.push({username:u, groups:[], students:[]});
+  }
+  save();
+  alert('Usuario registrado. Ya puedes iniciar sesión.');
+  document.getElementById('regUser').value=''; document.getElementById('regPass').value='';
+}
+
+/* --------------------------
+  UI luego de login: renderizar vista según rol
+---------------------------*/
+function renderAfterLogin(){
+  document.getElementById('who').textContent = `${currentUser.username} — ${currentUser.role}`;
+  // actualizar panel izquierdo y main
+  const panel = document.getElementById('panelContent');
+  panel.innerHTML = `<div class="small">Sesión iniciada como <strong>${currentUser.username}</strong> (${currentUser.role})</div>
+    <div style="margin-top:8px">
+      <button onclick="openRoleDashboard()">Ir al tablero</button>
+      <button class="ghost" onclick="doLogout()">Cerrar sesión</button>
+    </div>
+    <hr style="margin:10px 0;border:none;border-top:1px solid #f1f5f9">
+    <div class="small">Accesos rápidos:</div>
+    <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="ghost" onclick="openLogs()">Ver logs</button>
+      <button class="ghost" onclick="openNotifications()">Notificaciones</button>
+    </div>
+  `;
+  openRoleDashboard();
+}
+
+/* --------------------------
+  Logout
+---------------------------*/
+function doLogout(){
+  currentUser = null;
+  document.getElementById('who').textContent = 'No autenticado';
+  // restore left panel
+  document.getElementById('panelContent').innerHTML = `<p class="small">Inicia sesión o regístrate para acceder a las funciones según tu rol.</p>
+    <button onclick="showLogin()">Entrar / Registrar</button>
+    <hr style="margin:10px 0;border:none;border-top:1px solid #f1f5f9">
+    <div class="small">Usuarios de prueba:</div>
+    <ul style="margin:8px 0;padding-left:16px">
+      <li>maestroCarlos / 1234 (rol: maestro)</li>
+      <li>admin1 / 1234 (rol: admin)</li>
+      <li>direccion1 / 1234 (rol: direccion)</li>
+    </ul>`;
+  document.getElementById('mainContent').innerHTML = `<h3>Bienvenido</h3><p>Inicia sesión para usar las funciones del sistema.</p>`;
+}
+
+/* --------------------------
+  Dashboards por rol
+---------------------------*/
+function openRoleDashboard(){
+  if(!currentUser) return showLogin();
+  if(currentUser.role === 'maestro') showMaestroDashboard();
+  else if(currentUser.role === 'admin') showAdminDashboard();
+  else if(currentUser.role === 'direccion') showDireccionDashboard();
+}
+
+function showMaestroDashboard(){
+  const teacher = state.teachers.find(t => t.username === currentUser.username);
+  if(!teacher){
+    // crear estructura si no existe
+    state.teachers.push({username:currentUser.username, groups:[], students:[]});
+    save();
+  }
+  const t = state.teachers.find(t => t.username === currentUser.username);
+  // build UI: manage students, attendance, groups
+  const html = `
+    <h3>Tablero Maestro — ${currentUser.username}</h3>
+    <div style="display:flex;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:320px">
+        <h4>Lista de alumnos</h4>
+        <label>Nombre alumno</label><input id="newStudentName" placeholder="Ej: Pedro Pérez" />
+        <div style="display:flex;gap:8px"><button onclick="addStudent()">Agregar</button><button class="ghost" onclick="importSampleStudents()">Añadir ejemplo</button></div>
+        <div class="list" id="studentsList">${renderStudentsList(t.students)}</div>
+      </div>
+
+      <div style="flex:1;min-width:320px">
+        <h4>Horarios y grupos</h4>
+        <label>Nombre grupo</label><input id="newGroupName" placeholder="Ej: Grupo A"/>
+        <label>Horario (ej: 08:00-11:00)</label><input id="newGroupHours" placeholder="08:00-11:00"/>
+        <div style="display:flex;gap:8px"><button onclick="addGroup()">Agregar grupo</button></div>
+        <div style="margin-top:8px">${renderGroups(t.groups)}</div>
+      </div>
+    </div>
+
+    <hr>
+    <div style="display:flex;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:320px">
+        <h4>Marcar asistencia</h4>
+        <label>Seleccionar alumno</label>
+        <select id="attStudent">${t.students.map(s=>`<option value="${s.id}">${s.name}</option>`).join('')}</select>
+        <label>Fecha</label><input id="attDate" type="date" value="${new Date().toISOString().slice(0,10)}" />
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+          <button onclick="markPresence(true)">Presente</button>
+          <button class="ghost" onclick="markPresence(false)">Ausente</button>
+          <button class="ghost" onclick="markJustified()">Justificar falta</button>
+        </div>
+
+        <div style="margin-top:12px"><strong>Historial reciente</strong>
+          <div id="recentAttendance" class="list">${renderRecentAttendance(currentUser.username)}</div>
+        </div>
+      </div>
+
+      <div style="flex:1;min-width:320px">
+        <h4>Reportes automáticos</h4>
+        <div id="autoReports" class="list">${renderAutoReports()}</div>
+      </div>
+    </div>
+  `;
+  document.getElementById('mainContent').innerHTML = html;
+  // ensure selectors updated
+  setTimeout(()=>{ populateAttStudentSelector(); }, 50);
+}
+
+function addStudent(){
+  const name = document.getElementById('newStudentName').value.trim();
+  if(!name) return alert('Nombre requerido');
+  const teacher = state.teachers.find(t=>t.username===currentUser.username);
+  const id = 's-'+Date.now();
+  teacher.students.push({id,name});
+  save(); logAction(`Agregó alumno ${name}`, currentUser.username);
+  document.getElementById('newStudentName').value='';
+  showMaestroDashboard();
+}
+
+function importSampleStudents(){
+  const teacher = state.teachers.find(t=>t.username===currentUser.username);
+  const sample = [
+    {id:'s-'+(Date.now()+1), name:'Luis Gómez'},
+    {id:'s-'+(Date.now()+2), name:'Sofía Martínez'},
+    {id:'s-'+(Date.now()+3), name:'Diego Fernández'}
+  ];
+  teacher.students.push(...sample);
+  save(); logAction('Importó alumnos de ejemplo', currentUser.username);
+  showMaestroDashboard();
+}
+
+function renderStudentsList(students){
+  if(!students || !students.length) return '<div class="small">No hay alumnos.</div>';
+  return `<table><thead><tr><th>Nombre</th><th>Acción</th></tr></thead><tbody>${students.map(s=>`<tr><td>${s.name}</td><td><button class="ghost" onclick="removeStudent('${s.id}')">Eliminar</button></td></tr>`).join('')}</tbody></table>`;
+}
+function removeStudent(id){
+  if(!confirm('Eliminar alumno?')) return;
+  const teacher = state.teachers.find(t=>t.username===currentUser.username);
+  const removed = teacher.students.find(s=>s.id===id);
+  teacher.students = teacher.students.filter(s=>s.id!==id);
+  // remove attendance entries of this student
+  state.attendance = state.attendance.filter(a=>a.studentId !== id);
+  save(); logAction(`Eliminó alumno ${removed?.name||id}`, currentUser.username);
+  showMaestroDashboard();
+}
+
+/* Groups */
+function addGroup(){
+  const name = document.getElementById('newGroupName').value.trim();
+  const hours = document.getElementById('newGroupHours').value.trim();
+  if(!name || !hours) return alert('Completa nombre y horario');
+  const t = state.teachers.find(x=>x.username===currentUser.username);
+  t.groups.push({name,hours});
+  save(); logAction(`Agregó grupo ${name}`, currentUser.username);
+  document.getElementById('newGroupName').value=''; document.getElementById('newGroupHours').value='';
+  showMaestroDashboard();
+}
+function renderGroups(groups){
+  if(!groups || !groups.length) return '<div class="small">No hay grupos.</div>';
+  return `<ul style="padding-left:16px">${groups.map((g,i)=>`<li><strong>${g.name}</strong> — ${g.hours} <button class="ghost" onclick="removeGroup(${i})">Eliminar</button></li>`).join('')}</ul>`;
+}
+function removeGroup(i){
+  const t = state.teachers.find(x=>x.username===currentUser.username);
+  const removed = t.groups.splice(i,1);
+  save(); logAction(`Eliminó grupo ${removed[0].name}`, currentUser.username);
+  showMaestroDashboard();
+}
+
+/* Attendance */
+function populateAttStudentSelector(){
+  const t = state.teachers.find(x=>x.username===currentUser.username);
+  const sel = document.getElementById('attStudent');
+  if(!sel) return;
+  sel.innerHTML = t.students.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
+}
+
+function markPresence(present){
+  const studentId = document.getElementById('attStudent')?.value;
+  const date = document.getElementById('attDate')?.value;
+  if(!studentId || !date) return alert('Selecciona alumno y fecha');
+  // remove existing entry for student+date
+  state.attendance = state.attendance.filter(a=> !(a.studentId===studentId && a.date===date) );
+  state.attendance.push({studentId, teacher: currentUser.username, date, present: !!present, justified:false});
+  save(); logAction(`${present? 'Marcó presente':'Marcó ausente'}: ${studentId} fecha ${date}`, currentUser.username);
+  // after marking absence, check consecutive absences -> auto-report
+  if(!present) checkConsecutiveAbsences(studentId);
+  showMaestroDashboard();
+}
+
+function markJustified(){
+  const studentId = document.getElementById('attStudent')?.value;
+  const date = document.getElementById('attDate')?.value;
+  if(!studentId || !date) return alert('Selecciona alumno y fecha');
+  // find matching entry
+  let entry = state.attendance.find(a=>a.studentId===studentId && a.date===date);
+  if(!entry){
+    state.attendance.push({studentId, teacher: currentUser.username, date, present:false, justified:true});
+  } else {
+    entry.justified = true;
+  }
+  save(); logAction(`Justificó falta ${studentId} fecha ${date}`, currentUser.username);
+  showMaestroDashboard();
+}
+
+/* Recent attendance for teacher */
+function renderRecentAttendance(teacherUsername){
+  const rows = state.attendance.filter(a=> a.teacher === teacherUsername).slice().sort((a,b)=> b.date.localeCompare(a.date)).slice(0,30);
+  if(!rows.length) return '<div class="small">No hay registros aún.</div>';
+  return `<table><thead><tr><th>Alumno</th><th>Fecha</th><th>Presente</th><th>Justificada</th></tr></thead><tbody>${rows.map(r=>{
+    const student = findStudentById(r.studentId);
+    return `<tr><td>${student?.name||r.studentId}</td><td>${r.date}</td><td>${r.present? 'Sí' : 'No'}</td><td>${r.justified? 'Sí' : 'No'}</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+/* Find student helper */
+function findStudentById(id){
+  for(const t of state.teachers){
+    const s = t.students.find(x=>x.id===id);
+    if(s) return s;
+  }
+  return null;
+}
+
+/* Check consecutive absences: if 3 days consecutivos (sin justificar) -> crear reporte y notificar admins */
+function checkConsecutiveAbsences(studentId){
+  // gather attendance records for this student, order by date
+  const records = state.attendance.filter(a=>a.studentId===studentId).sort((a,b)=> a.date.localeCompare(b.date));
+  if(records.length < 3) return;
+  // we need to find if there exist 3 consecutive calendar days (by date strings) where present==false and justified==false
+  // Build a set of dates that are absent & not justified
+  const absentDates = new Set(records.filter(r=> !r.present && !r.justified).map(r=>r.date));
+  if(absentDates.size < 3) return;
+  // convert to array of unique sorted dates
+  const arr = Array.from(absentDates).sort();
+  // helper to add days
+  function addDays(d,days){ const dt = new Date(d); dt.setDate(dt.getDate()+days); return dt.toISOString().slice(0,10); }
+  // scan for any window of 3 consecutive calendar days
+  for(let i=0;i<arr.length;i++){
+    const d1 = arr[i];
+    const d2 = addDays(d1,1);
+    const d3 = addDays(d1,2);
+    if(arr.includes(d2) && arr.includes(d3)){
+      // generate report once per student+startDate to avoid duplicates -> check existing logs/notifications
+      const existing = state.notifications.find(n => n.type === 'autoReport' && n.studentId === studentId && n.startDate === d1);
+      if(existing) return;
+      // create report
+      const student = findStudentById(studentId);
+      const teacher = state.attendance.find(a=>a.studentId===studentId)?.teacher || currentUser.username;
+      const report = {
+        id: 'r-'+Date.now(),
+        studentId,
+        studentName: student?.name || studentId,
+        teacher,
+        startDate: d1,
+        dates: [d1,d2,d3],
+        createdAt: new Date().toISOString(),
+      };
+      // Create notification for admins
+      state.notifications.push({
+        id: 'n-'+Date.now(),
+        toRole: 'admin',
+        from: teacher,
+        message: `Reporte automático: ${report.studentName} ausente 3 días seguidos (${d1}, ${d2}, ${d3}). Profesor: ${teacher}.`,
+        type: 'autoReport',
+        studentId,
+        startDate: d1,
+        date: new Date().toISOString(),
+        read:false
+      });
+      // log
+      state.logs.push({date:new Date().toISOString(), action:`Reporte auto por 3 faltas: ${report.studentName}`, by: teacher});
+      save();
+      alert(`Reporte automático generado para ${student?.name || studentId} y notificado a Administración.`);
+      return;
+    }
+  }
+}
+
+/* Render auto reports view */
+function renderAutoReports(){
+  const arr = state.notifications.filter(n=> n.type === 'autoReport' && n.from === currentUser.username);
+  if(!arr.length) return '<div class="small">No hay reportes automáticos creados por ti.</div>';
+  return `<ul style="padding-left:16px">${arr.map(n=>`<li>${n.message} <div class="small">Fecha: ${n.date}</div></li>`).join('')}</ul>`;
+}
+
+/* --------------------------
+  Administración
+---------------------------*/
+function showAdminDashboard(){
+  // list teachers, notifications, ability to send notice to teachers
+  const html = `
+    <h3>Panel Administración — ${currentUser.username}</h3>
+    <div style="display:flex;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:320px">
+        <h4>Lista de maestros</h4>
+        <div class="list">${state.teachers.length ? `<table><thead><tr><th>Maestro</th><th>Alumnos</th><th>Acción</th></tr></thead><tbody>${state.teachers.map(t=>`<tr><td>${t.username}</td><td>${t.students.length}</td><td><button onclick="viewTeacher('${t.username}')">Ver</button></td></tr>`).join('')}</tbody></table>` : '<div class="small">No hay maestros registrados.</div>'}</div>
+      </div>
+      <div style="flex:1;min-width:320px">
+        <h4>Notificaciones y reportes</h4>
+        <div class="list">${state.notifications.length ? `<table><thead><tr><th>Para</th><th>Mensaje</th><th>Fecha</th></tr></thead><tbody>${state.notifications.slice().reverse().map(n=>`<tr><td>${n.toRole || n.toUser || 'admin'}</td><td>${n.message}</td><td>${n.date.slice(0,19).replace('T',' ')}</td></tr>`).join('')}</tbody></table>` : '<div class="small">No hay notificaciones.</div>'}</div>
+        <h4 style="margin-top:8px">Enviar aviso a maestro</h4>
+        <label>Seleccionar maestro</label>
+        <select id="noticeTeacher">${state.teachers.map(t=>`<option value="${t.username}">${t.username}</option>`).join('')}</select>
+        <label>Mensaje</label><textarea id="noticeMsg" rows="3"></textarea>
+        <div style="display:flex;gap:8px"><button onclick="sendNoticeToTeacher()">Enviar</button></div>
+      </div>
+    </div>
+  `;
+  document.getElementById('mainContent').innerHTML = html;
+}
+
+function viewTeacher(username){
+  const t = state.teachers.find(x=>x.username===username);
+  const html = `<h3>Maestro: ${username}</h3>
+    <div class="small">Alumnos: ${t.students.length}</div>
+    <div style="margin-top:8px">${renderStudentsList(t.students)}</div>
+    <div style="margin-top:8px"><button onclick="showAdminDashboard()">Volver</button></div>
+  `;
+  showModal(html);
+}
+
+function sendNoticeToTeacher(){
+  const to = document.getElementById('noticeTeacher').value;
+  const msg = document.getElementById('noticeMsg').value.trim();
+  if(!to || !msg) return alert('Selecciona maestro y escribe mensaje');
+  state.notifications.push({
+    id:'n-'+Date.now(),
+    toUser: to,
+    from: currentUser.username,
+    message: msg,
+    date: new Date().toISOString(),
+    read:false,
+    type:'manual'
+  });
+  state.logs.push({date:new Date().toISOString(), action:`Envió aviso a ${to}`, by: currentUser.username});
+  save();
+  alert('Aviso enviado');
+  document.getElementById('noticeMsg').value='';
+  showAdminDashboard();
+}
+
+/* --------------------------
+  Dirección (ver todo)
+---------------------------*/
+function showDireccionDashboard(){
+  // show all logs, all notifications, all teachers+students
+  const html = `
+    <h3>Panel Dirección — ${currentUser.username}</h3>
+    <div style="display:flex;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:320px">
+        <h4>Logs de actividad</h4>
+        <div class="log">${state.logs.length ? state.logs.slice().reverse().map(l=>`<div><strong>${l.by}</strong> — ${l.action} <div class="small">${l.date}</div></div>`).join('') : '<div class="small">No hay actividad registrada.</div>'}</div>
+      </div>
+      <div style="flex:1;min-width:320px">
+        <h4>Notificaciones</h4>
+        <div class="list">${state.notifications.length ? `<table><thead><tr><th>De</th><th>Para</th><th>Mensaje</th><th>Fecha</th></tr></thead><tbody>${state.notifications.slice().reverse().map(n=>`<tr><td>${n.from||'--'}</td><td>${n.toRole||n.toUser||'--'}</td><td>${n.message}</td><td>${n.date.slice(0,19).replace('T',' ')}</td></tr>`).join('')}</tbody></table>` : '<div class="small">No hay notificaciones.</div>'}</div>
+      </div>
+    </div>
+  `;
+  document.getElementById('mainContent').innerHTML = html;
+}
+
+/* --------------------------
+  Open notifications (for current user)
+---------------------------*/
+function openNotifications(){
+  if(!currentUser) return alert('Inicia sesión');
+  // show notifications relevant to user: toUser == username OR toRole == currentUser.role
+  const notes = state.notifications.filter(n=> (n.toUser && n.toUser === currentUser.username) || (n.toRole && n.toRole === currentUser.role) || n.toRole==='admin' && currentUser.role==='admin');
+  const html = `<h3>Notificaciones</h3>${notes.length ? `<ul style="padding-left:16px">${notes.slice().reverse().map(n=>`<li>${n.message} <div class="small">${n.date}</div></li>`).join('')}</ul>` : '<div class="small">No hay notificaciones para ti.</div>'}`;
+  showModal(html);
+}
+
+/* --------------------------
+  Logs viewer (quick)
+---------------------------*/
+function openLogs(){ showModal(`<h3>Logs del sistema</h3><div class="log">${state.logs.length ? state.logs.slice().reverse().map(l=>`<div><strong>${l.by}</strong> — ${l.action} <div class="small">${l.date}</div></div>`).join('') : '<div class="small">No hay logs.</div>'}</div>`); }
+
+/* --------------------------
+  General utilities
+---------------------------*/
+function logAction(action, by){
+  state.logs.push({date:new Date().toISOString(), action, by});
+  save();
+}
+
+/* --------------------------
+  On load
+---------------------------*/
+load();
+document.addEventListener('DOMContentLoaded', ()=>{
+  // show main initial content (already present), update header who if a user stored as "current session"? 
+  // For this simple client app we don't persist login session across reloads.
+  // But if you want that, we could store currentUser in localStorage.
+});
+
+// Expose some functions to global for buttons
+window.showLogin = showLogin;
+window.closeModal = closeModal;
+window.doLogin = doLogin;
+window.doRegister = doRegister;
+window.openRoleDashboard = openRoleDashboard;
+window.addStudent = addStudent;
+window.importSampleStudents = importSampleStudents;
+window.addGroup = addGroup;
+window.markPresence = markPresence;
+window.markJustified = markJustified;
+window.sendNoticeToTeacher = sendNoticeToTeacher;
+window.openNotifications = openNotifications;
+window.openLogs = openLogs;
+window.doLogout = doLogout;
+window.openAdminDashboard = showAdminDashboard;
+window.openDireccionDashboard = showDireccionDashboard;
+window.showMaestroDashboard = showMaestroDashboard;
+</script>
+
+</body>
+</html>
